@@ -1,11 +1,13 @@
 mod clock;
 mod execution_context;
 mod flash;
+mod launch;
 mod watchdog;
 
 pub use clock::Clock;
 pub use execution_context::ExecutionContext;
 pub use flash::{EraseError, Flash, FlashError, Region, Sector, Sectors, WriteError};
+pub use launch::Launch;
 pub use watchdog::{NoWatchdog, Watchdog, WatchdogError};
 
 /// The contract between the core bootloader and a chip-specific implementation

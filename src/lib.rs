@@ -1,10 +1,13 @@
 #![cfg_attr(not(test), no_std)]
 
+pub mod boot;
 mod bootloader;
+pub mod diagnostics;
 pub mod hal;
 mod hooks;
+pub mod policy;
 
-pub use bootloader::Bootloader;
+pub use bootloader::{BootReason, BootState, Bootloader};
 pub use hooks::Hooks;
 
 pub mod segment {
@@ -14,8 +17,8 @@ pub mod segment {
 
     pub use encode::{EncodeError, Encoded, HeaderWriter};
     pub use entry::{
-        CRITICAL, ChecksumAlgorithm, ChecksumEntry, Entry, EntryKind, HashAlgorithm, HashEntry, LoadEntry, LoadFlags,
-        Version,
+        CRITICAL, ChecksumAlgorithm, ChecksumEntry, Entry, EntryKind, HashAlgorithm, HashEntry,
+        LoadEntry, LoadFlags, Version,
     };
     pub use parse::{Entries, FOOTER_MAGIC, FORMAT_MAJOR, FORMAT_MINOR, Header, MAGIC, ParseError};
 
@@ -26,7 +29,9 @@ pub mod segment {
 }
 
 pub mod validation {
+    mod image;
     mod validation_triggers;
+    pub use image::{ImageValidator, ValidationError};
 
     pub use validation_triggers::ValidationTriggers;
 }
