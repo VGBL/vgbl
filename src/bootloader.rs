@@ -11,6 +11,7 @@ pub enum BootReason {
     BoardRequested,
     NoBootableApplication,
     ProgrammingRequested,
+    ResetRequested,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +62,10 @@ impl<H: Hal> Bootloader<H> {
 
     pub fn diagnostic_session(&self) -> DiagnosticSession {
         self.diagnostics.session()
+    }
+    /// The board must reset after the channel's outstanding transmission drains.
+    pub fn reset_requested(&self) -> bool {
+        self.diagnostics.reset_requested()
     }
 
     /// Explicitly retry application boot from the board's diagnostics handling.
@@ -115,6 +120,10 @@ impl<H: Hal + Launch> Bootloader<H> {
             self.state = BootState::Diagnostics(BootReason::ProgrammingRequested);
         }
 
+        if self.reset_requested() {
+            self.launch_pending = None;
+            self.state = BootState::Diagnostics(BootReason::ResetRequested);
+        }
         match self.state {
             BootState::Init | BootState::Diagnostics(_) => {}
             BootState::StartupWindow => {
