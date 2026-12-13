@@ -1,12 +1,3 @@
-# HAL
+# Hardware abstraction layer
 
-The hardware abstraction layer defines the contract between the core bootloader code and the hardware-specific implementation. This allows the bootloader to adapt to chip-specific features and workflows without requiring custom code for each.
-
-These are usually defined as function overrides which the core code runs against the HAL implementation.
-
-Examples:
-- Flash operations (erase sectors, unlock, etc)
-- Hardware security module
-- EEPROM
-- SRAM
-- Chip limitations
+The `Hal` trait gives [VGBL](../../README.md) access to the board’s clock, flash, and watchdog. The `Launch` trait lets the board locate an application, check whether it can run, and transfer control to it.

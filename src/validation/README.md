@@ -1,3 +1,3 @@
-# Validation
+# Image validation
 
-Cryptographic/checksum operations in VGBL generally allow validation of segments before use. Software implementations (flash key storage, CPU validation) are provided, but HAL-specific implementations can be added to use cryptographic hardware onboard the chip.
+`ImageValidator` checks a [VGBL](../../README.md) application’s header, target, payload bounds, entry point, and CRC32. If the checks pass, it returns a `LaunchTarget` for the board to start.

@@ -116,7 +116,15 @@ impl<F: Flash> TransferContext for BootEngine<F> {
 impl<F: Flash> DiagnosticEngine for BootEngine<F> {
     type GlobalContext = F;
     type SessionContext = Session;
-    type DataId = ();
+    type DataId = super::DataId;
+
+    fn read_data(&mut self, ctx: Context<'_, Self>, id: Self::DataId, out: &mut [u8]) -> OperationResult<usize> {
+        let value = match id {
+            super::DataId::Uptime => ctx.now_ms as u32,
+        };
+        out.get_mut(..4).ok_or(Error::ResponseTooLong)?.copy_from_slice(&value.to_be_bytes());
+        Poll::Ready(Ok(4))
+    }
 
     fn reset(&mut self, ctx: Context<'_, Self>, kind: ResetType) -> OperationResult<ResetResponse> {
         if kind != ResetType::Hard {

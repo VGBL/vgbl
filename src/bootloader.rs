@@ -37,7 +37,7 @@ pub struct Bootloader<'a, H: Hal, E> {
 }
 
 impl<'a, H: Hal, E> Bootloader<'a, H, E>
-where E: DiagnosticEngine<GlobalContext = H::Flash, SessionContext = Session, DataId = ()> {
+where E: DiagnosticEngine<GlobalContext = H::Flash, SessionContext = Session, DataId = crate::diagnostics::DataId> {
     pub fn new(hal: H, engine: E, buffers: &'a mut DiagnosticBuffers) -> Self {
         Self {
             hal,
@@ -75,7 +75,7 @@ where E: DiagnosticEngine<GlobalContext = H::Flash, SessionContext = Session, Da
 }
 
 impl<'a, H: Hal + Launch, E> Bootloader<'a, H, E>
-where E: DiagnosticEngine<GlobalContext = H::Flash, SessionContext = Session, DataId = ()> {
+where E: DiagnosticEngine<GlobalContext = H::Flash, SessionContext = Session, DataId = crate::diagnostics::DataId> {
     /// Call from the main loop after the channel has been initialized.
     pub fn poll<C: DiagnosticChannel>(
         &mut self,

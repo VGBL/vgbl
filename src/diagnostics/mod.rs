@@ -6,7 +6,14 @@ pub use engine::{BootEngine, Session};
 use commkit::Instant;
 use commkit_diag_iso_14229_1::UdsIoError;
 use vgbl_diag_abstractions::{Delivery, DiagnosticEngine};
-use vgbl_diag_abstractions::uds::{Buffers, Event, UdsSession, error_nrc};
+use vgbl_diag_abstractions::uds::{Buffers, DidLink, Event, UdsSession, error_nrc};
+
+pub const UPTIME_DID: u16 = 0x696A;
+
+#[derive(Clone, Copy)]
+pub enum DataId {
+    Uptime,
+}
 
 pub const REQUEST_CAPACITY: usize = 1024;
 pub const RESPONSE_CAPACITY: usize = 1024;
@@ -38,13 +45,13 @@ impl Default for DiagnosticBuffers {
 pub(crate) struct Diagnostics<'a, E> {
     engine: E,
     context: Session,
-    uds: UdsSession<'a, (), true>,
+    uds: UdsSession<'a, DataId, true>,
     transmitting: bool,
 }
 
-impl<'a, E: DiagnosticEngine<SessionContext = Session, DataId = ()>> Diagnostics<'a, E> {
+impl<'a, E: DiagnosticEngine<SessionContext = Session, DataId = DataId>> Diagnostics<'a, E> {
     pub fn new(engine: E, storage: &'a mut DiagnosticBuffers) -> Self {
-        let uds = UdsSession::boot(Buffers {
+        let uds = UdsSession::boot(&[DidLink { did: UPTIME_DID, id: DataId::Uptime }], Buffers {
             request: &mut storage.request,
             response: &mut storage.response,
             replay_request: &mut storage.replay_request,
@@ -104,11 +111,24 @@ impl<'a, E: DiagnosticEngine<SessionContext = Session, DataId = ()>> Diagnostics
         }
         self.uds.poll(&mut self.engine, flash, &mut self.context, ms)
             .map_err(|e| UdsIoError::Encode(error_nrc(e)))?;
+        self.uds.poll_link(channel).map_err(UdsIoError::LinkControl)?;
         if let Some(buf) = self.uds.request_buffer() {
             let Some(rx) = channel.poll_receive(buf).map_err(UdsIoError::Transport)? else {
                 return Ok(());
             };
-            self.uds.request_received(&mut self.engine, flash, &mut self.context, rx.len, false, ms)
+            if rx.len == 0 {
+                return Ok(());
+            }
+            self.uds
+                .request_received_with_link(
+                    &mut self.engine,
+                    flash,
+                    &mut self.context,
+                    rx.len,
+                    false,
+                    ms,
+                    channel.link_control(),
+                )
                 .map_err(|_| UdsIoError::InvalidMessageLength)?;
         }
         if let Some(response) = self.uds.response() {

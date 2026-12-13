@@ -20,7 +20,7 @@ pub enum EncodeError {
 
 /// Builds a segment header in a caller-provided buffer
 ///
-/// ```ignore
+/// ```text
 /// let mut writer = HeaderWriter::new(&mut buffer, data.len() as u32);
 /// writer.push(&Entry::Name("app"))?;
 /// writer.push(&Entry::Jump(0x0800_4200))?;
