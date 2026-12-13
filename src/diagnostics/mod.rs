@@ -1,19 +1,13 @@
 mod channel;
+mod engine;
 
 pub use channel::DiagnosticChannel;
-use commkit::Duration;
-use commkit_diag_iso_14229_1::services::{
-    DiagnosticSessionType, ResetType, SessionParameterRecord, x3E_TesterPresent,
-    x3E_TesterPresentRequest, x3E_TesterPresentResponse, x10_DiagnosticSessionControl,
-    x10_DiagnosticSessionControlRequest, x10_DiagnosticSessionControlResponse, x11_EcuReset,
-    x11_EcuResetRequest, x11_EcuResetResponse,
-};
-use commkit_diag_iso_14229_1::{
-    HandlerResult, UdsIoError, UdsNrc, UdsRequestContext, UdsRequestHandler, UdsServerChannel,
-    UdsServerEntry, UdsServerOutcome, UdsSubfunction,
-};
+pub use engine::{BootEngine, Session};
+use commkit::Instant;
+use commkit_diag_iso_14229_1::UdsIoError;
+use vgbl_diag_abstractions::{Delivery, DiagnosticEngine};
+use vgbl_diag_abstractions::uds::{Buffers, Event, UdsSession, error_nrc};
 
-/// Current bootloader request/response limits, independent of UART packet size.
 pub const REQUEST_CAPACITY: usize = 1024;
 pub const RESPONSE_CAPACITY: usize = 1024;
 
@@ -23,115 +17,109 @@ pub enum DiagnosticSession {
     Programming,
 }
 
-struct Context {
-    session: DiagnosticSession,
-    reset_requested: bool,
-}
-struct EcuReset;
-impl UdsRequestHandler<Context, ()> for EcuReset {
-    type Service = x11_EcuReset;
-    fn request_handle(
-        &self,
-        context: &mut Context,
-        _: &UdsRequestContext<'_, ()>,
-        request: x11_EcuResetRequest,
-    ) -> HandlerResult<x11_EcuResetResponse> {
-        if request.reset_type() != Some(ResetType::HardReset) {
-            return HandlerResult::Negative(UdsNrc::SUB_FUNCTION_NOT_SUPPORTED);
-        }
-        context.reset_requested = true;
-        HandlerResult::Positive(x11_EcuResetResponse {
-            subfunction: UdsSubfunction::from_parts(1, false),
-            power_down_time: None,
-        })
-    }
-}
-struct SessionControl;
-struct TesterPresent;
-
-impl UdsRequestHandler<Context, ()> for SessionControl {
-    type Service = x10_DiagnosticSessionControl;
-    fn request_handle(
-        &self,
-        context: &mut Context,
-        _: &UdsRequestContext<'_, ()>,
-        request: x10_DiagnosticSessionControlRequest,
-    ) -> HandlerResult<x10_DiagnosticSessionControlResponse> {
-        if request.diagnostic_session_type() != Some(DiagnosticSessionType::ProgrammingSession) {
-            return HandlerResult::Negative(UdsNrc::SUB_FUNCTION_NOT_SUPPORTED);
-        }
-        context.session = DiagnosticSession::Programming;
-        HandlerResult::Positive(x10_DiagnosticSessionControlResponse {
-            subfunction: UdsSubfunction::from_parts(0x02, false),
-            session_parameter_record: Some(SessionParameterRecord {
-                p2_server_max: Duration::from_ticks(50_000),
-                p2_star_server_max: Duration::from_ticks(5_000_000),
-            }),
-        })
-    }
-}
-
-/// TesterPresent policy belongs to VGBL, not the commkit dispatcher.
-impl UdsRequestHandler<Context, ()> for TesterPresent {
-    type Service = x3E_TesterPresent;
-    fn request_handle(
-        &self,
-        _: &mut Context,
-        _: &UdsRequestContext<'_, ()>,
-        request: x3E_TesterPresentRequest,
-    ) -> HandlerResult<x3E_TesterPresentResponse> {
-        if request.is_zero_sub_function() {
-            HandlerResult::Positive(x3E_TesterPresentResponse::new())
-        } else {
-            HandlerResult::Negative(UdsNrc::SUB_FUNCTION_NOT_SUPPORTED)
-        }
-    }
-}
-static SERVICES: [&(dyn UdsServerEntry<Context, ()> + Sync); 3] =
-    [&SessionControl, &TesterPresent, &EcuReset];
-
-pub(crate) struct Diagnostics {
-    server: UdsServerChannel<'static, Context, ()>,
-    context: Context,
-    // Retain scratch storage: clearing 2 KiB on every idle poll can starve UART RX.
+pub struct DiagnosticBuffers {
     request: [u8; REQUEST_CAPACITY],
     response: [u8; RESPONSE_CAPACITY],
+    replay_request: [u8; REQUEST_CAPACITY],
+    replay_response: [u8; RESPONSE_CAPACITY],
 }
-impl Diagnostics {
-    pub const fn new() -> Self {
+
+impl Default for DiagnosticBuffers {
+    fn default() -> Self {
         Self {
-            server: UdsServerChannel::new(&SERVICES, ()),
-            context: Context {
-                session: DiagnosticSession::Default,
-                reset_requested: false,
-            },
             request: [0; REQUEST_CAPACITY],
             response: [0; RESPONSE_CAPACITY],
+            replay_request: [0; REQUEST_CAPACITY],
+            replay_response: [0; RESPONSE_CAPACITY],
         }
     }
+}
+
+pub(crate) struct Diagnostics<'a, E> {
+    engine: E,
+    context: Session,
+    uds: UdsSession<'a, (), true>,
+    transmitting: bool,
+}
+
+impl<'a, E: DiagnosticEngine<SessionContext = Session, DataId = ()>> Diagnostics<'a, E> {
+    pub fn new(engine: E, storage: &'a mut DiagnosticBuffers) -> Self {
+        let uds = UdsSession::boot(Buffers {
+            request: &mut storage.request,
+            response: &mut storage.response,
+            replay_request: &mut storage.replay_request,
+            replay_response: &mut storage.replay_response,
+        }).expect("valid boot buffers");
+        Self { engine, context: Session::new(0), uds, transmitting: false }
+    }
+
     pub fn session(&self) -> DiagnosticSession {
-        self.context.session
+        if self.uds.session_mode() == 2 {
+            DiagnosticSession::Programming
+        } else {
+            DiagnosticSession::Default
+        }
     }
-    pub fn reset_requested(&self) -> bool {
-        self.context.reset_requested
+
+    pub fn busy(&self) -> bool {
+        self.uds.event() != Event::Idle || self.reset_ready()
     }
+
+    pub fn reset_ready(&self) -> bool {
+        self.context.reset_ready
+    }
+
+    pub fn cancel_reset(&mut self) {
+        self.context.reset_ready = false;
+    }
+
+    pub fn disconnect(&mut self) {
+        self.uds.disconnect();
+    }
+
+    fn complete(&mut self, flash: &mut E::GlobalContext, delivery: Delivery, ms: u64) {
+        self.transmitting = false;
+        let _ = self.uds.response_complete(&mut self.engine, flash, &mut self.context, delivery, ms);
+    }
+
     pub fn poll<C: DiagnosticChannel>(
         &mut self,
         channel: &mut C,
-    ) -> Result<Option<UdsServerOutcome>, UdsIoError<C::Error>> {
-        if self.context.reset_requested {
-            return Ok(None);
+        now: Instant,
+        flash: &mut E::GlobalContext,
+    ) -> Result<(), UdsIoError<C::Error>> {
+        let ms = now.as_ticks() / 1000;
+        if self.transmitting {
+            match channel.poll_transmit(now) {
+                Ok(None) => return Ok(()),
+                Ok(Some(_)) => self.complete(flash, Delivery::Sent, ms),
+                Err(e) => {
+                    self.complete(flash, Delivery::Failed, ms);
+                    return Err(UdsIoError::Transport(e));
+                }
+            }
         }
-        let result = self.server.poll(
-            &mut self.context,
-            channel,
-            &mut self.request,
-            &mut self.response,
-            |()| Some(((), false)),
-        );
-        if result.is_err() {
-            self.context.reset_requested = false;
+        if self.reset_ready() {
+            return Ok(());
         }
-        result
+        self.uds.poll(&mut self.engine, flash, &mut self.context, ms)
+            .map_err(|e| UdsIoError::Encode(error_nrc(e)))?;
+        if let Some(buf) = self.uds.request_buffer() {
+            let Some(rx) = channel.poll_receive(buf).map_err(UdsIoError::Transport)? else {
+                return Ok(());
+            };
+            self.uds.request_received(&mut self.engine, flash, &mut self.context, rx.len, false, ms)
+                .map_err(|_| UdsIoError::InvalidMessageLength)?;
+        }
+        if let Some(response) = self.uds.response() {
+            if let Err(e) = channel.send(&(), response) {
+                self.complete(flash, Delivery::Failed, ms);
+                return Err(UdsIoError::Transport(e));
+            }
+            self.transmitting = true;
+        } else if self.uds.event() == Event::Suppressed {
+            self.complete(flash, Delivery::Suppressed, ms);
+        }
+        Ok(())
     }
 }

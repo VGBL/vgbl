@@ -7,7 +7,13 @@ use vgbl::hal::{Clock, ExecutionContext, Hal, Launch, NoWatchdog};
 use vgbl::policy::{BootPolicy, DiagnosticsStartup};
 use vgbl::segment::{ChecksumAlgorithm, ChecksumEntry, Entry, HeaderWriter};
 use vgbl::validation::ValidationTriggers;
-use vgbl::{BootReason, BootState, Bootloader, Hooks};
+use vgbl::{BootReason, BootState, Bootloader};
+
+use vgbl::diagnostics::{BootEngine, DiagnosticBuffers};
+
+fn new_boot(hal: TestHal) -> Bootloader<'static, TestHal, BootEngine<TestHal>> {
+    Bootloader::new(hal, BootEngine::default(), Box::leak(Box::new(DiagnosticBuffers::default())))
+}
 
 const POLICY: BootPolicy<'static> = BootPolicy {
     diagnostics: DiagnosticsStartup::Window {
@@ -17,6 +23,8 @@ const POLICY: BootPolicy<'static> = BootPolicy {
 };
 
 struct TestHal {
+    image: Option<[u8; 521]>,
+    boot_at_risk: bool,
     micros: u64,
     watchdog: NoWatchdog,
 }
@@ -53,6 +61,14 @@ impl vgbl::hal::Flash for TestHal {
     const MAX_WRITE: usize = 0;
     const WRITE_ALIGN: usize = 1;
 
+    fn is_busy(&self) -> bool {
+        false
+    }
+
+    fn boot_at_risk(&self) -> bool {
+        self.boot_at_risk
+    }
+
     fn get_regions(&self) -> &[vgbl::hal::Region] {
         &[]
     }
@@ -71,6 +87,13 @@ impl vgbl::hal::Flash for TestHal {
 }
 
 impl Launch for TestHal {
+    fn application(&self) -> Option<BootCandidate<'_>> {
+        Some(BootCandidate {
+            address: 0,
+            bytes: self.image.as_ref()?,
+        })
+    }
+
     fn can_launch(&self, _: LaunchTarget) -> bool {
         true
     }
@@ -79,9 +102,6 @@ impl Launch for TestHal {
         unreachable!("tests stop before handoff")
     }
 }
-
-struct TestHooks;
-impl Hooks<TestHal> for TestHooks {}
 
 #[derive(Default)]
 struct Channel {
@@ -124,19 +144,19 @@ impl DiagnosticChannel for Channel {
 }
 #[test]
 fn programming_request_wins_when_window_expires() {
-    let mut boot = Bootloader::new(TestHal {
+    let mut boot = new_boot(TestHal {
+        image: None,
+        boot_at_risk: false,
         micros: 0,
         watchdog: NoWatchdog,
     });
     let mut channel = Channel::default();
-    boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-        .unwrap();
+    boot.poll(&mut channel, &POLICY, false).unwrap();
     assert_eq!(boot.state(), BootState::StartupWindow);
 
     boot.hal().micros = 500_000;
     channel.request = Some(vec![0x10, 0x02]);
-    boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-        .unwrap();
+    boot.poll(&mut channel, &POLICY, false).unwrap();
     assert_eq!(
         boot.state(),
         BootState::Diagnostics(BootReason::ProgrammingRequested)
@@ -170,33 +190,22 @@ fn window_expiry_selects_application_and_checks_payload() {
         BootState::ReadyToLaunch,
         BootState::Diagnostics(BootReason::NoBootableApplication),
     ] {
-        let mut boot = Bootloader::new(TestHal {
+        let mut boot = new_boot(TestHal {
+            image: None,
+            boot_at_risk: false,
             micros: 0,
             watchdog: NoWatchdog,
         });
         let mut channel = Channel::default();
-        boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-            .unwrap();
+        boot.poll(&mut channel, &POLICY, false).unwrap();
         boot.hal().micros = 499_999;
-        boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-            .unwrap();
+        boot.poll(&mut channel, &POLICY, false).unwrap();
         assert_eq!(boot.state(), BootState::StartupWindow);
         boot.hal().micros = 500_000;
-        boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-            .unwrap();
+        boot.poll(&mut channel, &POLICY, false).unwrap();
         assert_eq!(boot.state(), BootState::SelectApplication);
-        let candidate = BootCandidate {
-            address: 0,
-            bytes: &image,
-        };
-        boot.poll(
-            &mut TestHooks,
-            &mut channel,
-            &POLICY,
-            Some(candidate),
-            false,
-        )
-        .unwrap();
+        boot.hal().image = Some(image);
+        boot.poll(&mut channel, &POLICY, false).unwrap();
         assert_eq!(boot.state(), expected);
         image[520] ^= 1;
     }
@@ -230,7 +239,9 @@ fn commkit_dispatch_handles_suppression_nrcs_and_tester_present() {
         (&[], &[], DiagnosticSession::Default),
     ];
     for &(request, response, session) in cases {
-        let mut boot = Bootloader::new(TestHal {
+        let mut boot = new_boot(TestHal {
+            image: None,
+            boot_at_risk: false,
             micros: 0,
             watchdog: NoWatchdog,
         });
@@ -238,8 +249,7 @@ fn commkit_dispatch_handles_suppression_nrcs_and_tester_present() {
             request: Some(request.to_vec()),
             ..Default::default()
         };
-        boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-            .unwrap();
+        boot.poll(&mut channel, &POLICY, false).unwrap();
         assert_eq!(channel.response, response, "request {request:?}");
         assert_eq!(boot.diagnostic_session(), session);
         if session == DiagnosticSession::Programming {
@@ -253,7 +263,9 @@ fn commkit_dispatch_handles_suppression_nrcs_and_tester_present() {
 
 #[test]
 fn programming_request_keeps_bootloader_resident_even_if_reply_fails() {
-    let mut boot = Bootloader::new(TestHal {
+    let mut boot = new_boot(TestHal {
+        image: None,
+        boot_at_risk: false,
         micros: 0,
         watchdog: NoWatchdog,
     });
@@ -262,12 +274,35 @@ fn programming_request_keeps_bootloader_resident_even_if_reply_fails() {
         fail_send: true,
         ..Default::default()
     };
-    assert!(
-        boot.poll(&mut TestHooks, &mut channel, &POLICY, None, false)
-            .is_err()
-    );
+    assert!(boot.poll(&mut channel, &POLICY, false).is_err());
     assert_eq!(
         boot.state(),
         BootState::Diagnostics(BootReason::ProgrammingRequested)
     );
+}
+
+#[test]
+fn reset_rejects_unverified_boot_even_when_idle_and_reply_suppressed() {
+    let mut boot = new_boot(TestHal {
+        image: None,
+        boot_at_risk: true,
+        micros: 0,
+        watchdog: NoWatchdog,
+    });
+    let mut channel = Channel::default();
+    for sub in [1, 0x81] {
+        channel.request = Some(vec![0x11, sub]);
+        boot.poll(&mut channel, &POLICY, false).unwrap();
+        assert_eq!(channel.response, [0x7f, 0x11, 0x22]);
+        assert!(!boot.reset_requested());
+    }
+    boot.hal().boot_at_risk = false;
+    channel.request = Some(vec![0x11, 1]);
+    channel.fail_send = true;
+    assert!(boot.poll(&mut channel, &POLICY, false).is_err());
+    assert!(!boot.reset_requested());
+    channel.fail_send = false;
+    channel.request = Some(vec![0x11, 0x81]);
+    boot.poll(&mut channel, &POLICY, false).unwrap();
+    assert!(boot.reset_requested());
 }

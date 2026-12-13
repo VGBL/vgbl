@@ -52,4 +52,13 @@ dependencies = [
  "commkit",
  "commkit-diag-iso-14229-1",
  "nb",
+ "vgbl-diag-abstractions",
+]
+
+[[package]]
+name = "vgbl-diag-abstractions"
+version = "0.1.0"
+dependencies = [
+ "commkit",
+ "commkit-diag-iso-14229-1",
 ]

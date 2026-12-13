@@ -1,14 +1,12 @@
-#![cfg_attr(not(test), no_std)]
+#![no_std]
 
 pub mod boot;
 mod bootloader;
 pub mod diagnostics;
 pub mod hal;
-mod hooks;
 pub mod policy;
 
 pub use bootloader::{BootReason, BootState, Bootloader};
-pub use hooks::Hooks;
 
 pub mod segment {
     mod encode;

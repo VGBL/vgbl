@@ -1,5 +1,6 @@
 use crate::boot::{BootCandidate, LaunchTarget};
 use crate::segment::{Entry, Header, ParseError};
+use commkit::checksum::crc32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValidationError {
@@ -81,16 +82,4 @@ impl ImageValidator {
             entry,
         })
     }
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
 }
