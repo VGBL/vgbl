@@ -233,7 +233,7 @@ fn commkit_dispatch_handles_suppression_nrcs_and_tester_present() {
         (&[0x10, 0x82], &[], DiagnosticSession::Programming),
         (
             &[0x22, 0xf1, 0x90],
-            &[0x7f, 0x22, 0x11],
+            &[0x7f, 0x22, 0x31],
             DiagnosticSession::Default,
         ),
         (&[], &[], DiagnosticSession::Default),
